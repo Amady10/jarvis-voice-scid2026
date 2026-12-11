@@ -63,11 +63,11 @@ const newId = () =>
 
 /** The same mishearings voice.ts accepts for the wake word — otherwise a turn
  *  that woke him as "travis" gets that word sent on to the model as a question. */
-const NAME = '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv)'
-/** A bare vocative — "Jarvis", "hey jarvis" — with nothing asked. */
-const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
+const NAME = '(?:jarvis|jarvys|jervis|jarvice|gervais|travis|jarviss|java\'s|jarv)'
+/** A bare vocative — "Jarvis", "hey jarvis", "bonjour jarvis" — with nothing asked. */
+const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo|dis|salut|bonjour)?\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Jarvis, what's the weather". */
-const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo|dis|salut|bonjour)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
 
 export default function App() {
   const store = useStore
@@ -183,6 +183,17 @@ export default function App() {
       })
 
       if (stale()) return
+
+      // If the backend returned a complete `done` answer without streaming deltas,
+      // render and speak it so JARVIS never stays silent.
+      if (!started && text) {
+        started = true
+        store.getState().setPhase('speaking')
+        store.getState().setActiveTool(null)
+        music.working(false)
+        store.getState().pushTurn({ id: turnId, role: 'jarvis', text })
+        spk.push(text)
+      }
 
       // The bridge keeps conversation state in its own session, so history is
       // only threaded through on the direct path.

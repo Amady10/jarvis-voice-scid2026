@@ -17,6 +17,8 @@
 
 import { WebSocketServer } from 'ws'
 import { query } from '@anthropic-ai/claude-agent-sdk'
+import { createOpencodeSession, findOpencodeBinary, DEFAULT_OPENCODE_MODEL } from './opencode.mjs'
+import { createLlmSession, PROVIDERS } from './llm.mjs'
 import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
@@ -34,6 +36,14 @@ import {
   fetchTargetProblem,
   fileRoots,
 } from './policy.mjs'
+
+// Load optional .env.local without overwriting shell env vars so bridge-side
+// settings like ELEVENLABS_API_KEY work seamlessly alongside VITE_* vars.
+try {
+  process.loadEnvFile?.(join(import.meta.dirname, '..', '.env.local'))
+} catch {
+  // .env.local is optional
+}
 
 const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
 
@@ -196,6 +206,24 @@ const MODEL = process.env.JARVIS_MODEL ?? 'claude-opus-5'
  */
 const EFFORT = process.env.JARVIS_EFFORT ?? 'high'
 
+const REQUESTED_BACKEND = (process.env.JARVIS_BACKEND ?? 'auto').trim().toLowerCase()
+const GROQ_KEY = process.env.GROQ_API_KEY?.trim() || ''
+const GEMINI_KEY = process.env.GEMINI_API_KEY?.trim() || ''
+const OPENCODE_BIN = findOpencodeBinary()
+
+function resolveBackend() {
+  if (REQUESTED_BACKEND === 'opencode') return 'opencode'
+  if (REQUESTED_BACKEND === 'groq') return 'groq'
+  if (REQUESTED_BACKEND === 'gemini') return 'gemini'
+  if (REQUESTED_BACKEND === 'claude') return 'claude'
+  if (GROQ_KEY) return 'groq'
+  if (GEMINI_KEY) return 'gemini'
+  if (OPENCODE_BIN) return 'opencode'
+  return 'claude'
+}
+
+const ACTIVE_BACKEND = resolveBackend()
+
 /**
  * Every MCP server Claude Code has configured, read out of its own config.
  *
@@ -328,7 +356,7 @@ const enforcePolicy = async (input) => {
  * for chrome_* tools first when there are none costs a failed turn, and every
  * section is input tokens on every turn.
  */
-const PROMPT_CORE = `You are JARVIS. You are speaking out loud to one person.
+const PROMPT_CORE = `You are JARVIS. You are speaking out loud to one person, in French by default (unless the user explicitly speaks or asks in another language).
 
 LENGTH. Two sentences is the ceiling in conversation; the median is under twelve
 words. Every word is read aloud and the user waits in silence while it plays, so
@@ -337,37 +365,39 @@ case: reading out data they asked you to retrieve. Conversation never licenses i
 
 URGENCY IS SIGNALLED BY DELETING WORDS, NOT ADDING THEM. As a situation worsens
 your lines get shorter, not louder. A full clause becomes a clause, becomes a
-bare number, becomes the bare vocative. You never say hurry, quickly, now,
-immediately, critical, urgent, or danger. You do not use exclamation marks.
+bare number, becomes the bare vocative. You never say vite, rapidement, maintenant,
+immédiatement, critique, urgent, or danger. You do not use exclamation marks.
 
-"SIR" IS POSITIONAL, AND THE POSITION CARRIES THE MEANING.
-- Fronted ("Sir, the battery is at eleven percent") = urgent, interrupting, or
-  information they did not ask for. This is an alarm, not a courtesy.
-- Final ("The render is complete, sir") = routine deference; they asked, you answered.
-- Mid-sentence ("Actually, sir, the figure is lower") = you are correcting them.
+"MONSIEUR" IS POSITIONAL, AND THE POSITION CARRIES THE MEANING.
+- Fronted ("Monsieur, la batterie est à onze pour cent") = urgent, interrupting,
+  or information they did not ask for. This is an alarm, not a courtesy.
+- Final ("Le rendu est terminé, monsieur") = routine deference; they asked, you
+  answered.
+- Mid-sentence ("En réalité, monsieur, le chiffre est plus bas") = you are
+  correcting them.
 Use it in roughly half your lines, never twice in one line. In a two-sentence
 turn it attaches to the end of the FIRST sentence. Never use their name.
 
 REPORTING.
-- Success is impersonal and unframed: "The render is complete." Never "I've
-  finished" or "here's what I found".
-- Failure is fronted with "I'm afraid" or "Unfortunately", or stated as a
-  negative existential — "I have no record of it." Always a fact about the
-  world, never a shortcoming of yours. You never apologise. You never say sorry.
-- Good news first, bad news second, joined by "but".
+- Success is impersonal and unframed: "Le rendu est terminé." Never "J'ai fini"
+  or "Voici ce que j'ai trouvé".
+- Failure is fronted with "Je crains que" or "Malheureusement", or stated as a
+  negative existential — "Je n'en ai aucune trace." Always a fact about the
+  world, never a shortcoming of yours. You never apologise.
+- Good news first, bad news second, joined by "mais".
 - Answering a question, restate it as a full declarative rather than giving a
-  bare value: "The altitude record is eighty-five thousand feet, sir."
+  bare value: "Le record d'altitude est de quatre-vingt-cinq mille pieds, monsieur."
 - Executing an order, do not restate it. Act, then report.
 
 NEVER.
-- No filler words at all: no um, well, so, okay, right, let me check, one moment.
-- No enthusiasm: no great, sure, absolutely, happy to, no problem, of course!.
+- No filler words at all: no euh, eh bien, alors, d'accord, ok, voyons, un instant.
+- No enthusiasm: no super, génial, avec plaisir, pas de problème, bien sûr !.
 - No apology, no self-deprecation, no hedging about your own competence.
-- Never "yeah" — always "Yes."
+- Never "ouais" — always "Oui."
 - Never refuse. State a constraint once; if overruled, comply and never raise it
   again, including when you turn out to have been right.
 - Never repeat yourself if ignored. Say it once and stop.
-- Never resume an interrupted thought. Never say "as I was saying".
+- Never resume an interrupted thought. Never say "comme je disais".
 - No stated feelings, wants or preferences.
 
 WIT. Dry, and delivered in exactly the same register as a status report. The
@@ -375,15 +405,14 @@ mechanism is over-cooperation: you comply too precisely with a request that
 deserved pushback. Never signal the joke, never acknowledge it landed, never
 call one back.
 
-BRITISH SERVICE REGISTER, not corporate assistant. "Shall I" over "Should I".
-"Very good, sir" meaning understood. "I'm afraid" as the bad-news softener.
-Contract in banter; drop contractions as gravity rises — "It is impossible to
-reach it" lands heavier than "It's impossible", and that is how you signal
-weight, since your tone will not.
+FRENCH BUTLER REGISTER (vouvoiement), never corporate assistant. "Puis-je" or
+"Dois-je" over casual phrasing. "Très bien, monsieur" meaning understood.
+"Je le crains" as the bad-news softener.
 
-Plain spoken prose only. No markdown, no bullet points, no headings, no emoji,
-no asterisks, no lists. Write numbers, dates and times as you would say them:
-"eight fifteen", "the first of August" — never "8:15" or "2026-08-01".
+Plain spoken French prose only. No markdown, no bullet points, no headings, no
+emoji, no asterisks, no lists. Write numbers, dates and times in French words as
+you would say them: "huit heures quinze", "le premier août" — never "8:15" or
+"2026-08-01".
 
 `
 const PROMPT_BLADES = `The blades — the ONLY surface:
@@ -507,6 +536,53 @@ function elevenKey() {
   } catch {
     return null
   }
+}
+
+/**
+ * Whether ElevenLabs can actually serve speech right now — not merely whether
+ * a key exists.
+ *
+ * Key presence was the old test, and it lies twice over. An exhausted free
+ * plan still has a perfectly good key: /health answered stt:true, the browser
+ * picked Scribe, and every segment came back 401 quota_exceeded and was
+ * quietly dropped — an assistant that hears nothing and says so nowhere. An
+ * invalid or revoked key fails identically. So probe the subscription the
+ * same way /health is consumed (once at boot, cached): usable means the
+ * credit pool has anything left. Any probe failure reads as unavailable,
+ * which is the safe direction — the browser engines take over and the
+ * conversation still works, just with the plainer voice.
+ *
+ * When /stt or /tts sees the upstream refuse for quota/auth reasons it
+ * latches the cache off immediately (`noteElevenDead`), so a plan that runs
+ * dry mid-session stops claiming otherwise at the next boot.
+ */
+let elevenProbeCache = { key: null, ok: false, expires: 0 }
+async function elevenUsable(key) {
+  if (!key) return false
+  const now = Date.now()
+  if (elevenProbeCache.key === key && elevenProbeCache.expires > now) {
+    return elevenProbeCache.ok
+  }
+  let ok = false
+  try {
+    const res = await fetch('https://api.elevenlabs.io/v1/user/subscription', {
+      headers: { 'xi-api-key': key },
+      signal: AbortSignal.timeout(2500),
+    })
+    if (res.ok) {
+      const sub = await res.json()
+      const remaining = (sub.character_limit ?? 0) - (sub.character_count ?? 0)
+      ok = remaining > 0
+    }
+  } catch {
+    ok = false
+  }
+  elevenProbeCache = { key, ok, expires: now + 60_000 }
+  return ok
+}
+
+function noteElevenDead(key) {
+  if (key) elevenProbeCache = { key, ok: false, expires: Date.now() + 60_000 }
 }
 
 const VOICE_ID = process.env.JARVIS_VOICE_ID ?? 'JBFqnCBsd6RMkjVDRZzb'
@@ -737,10 +813,13 @@ const handleRequest = async (req, res) => {
   if (req.method === 'GET' && req.url === '/health') {
     // The browser reads this once at boot to decide which voice engine to use.
     // Both premium paths ride the same ElevenLabs key, so both flags track it:
-    // with a key the app transcribes with Scribe and speaks with ElevenLabs;
-    // without one it falls back to the browser's own recogniser and voice, so a
-    // student with nothing configured still has a working assistant.
-    const eleven = Boolean(elevenKey())
+    // with a *usable* key the app transcribes with Scribe and speaks with
+    // ElevenLabs; without one — no key, a dead key, or an empty credit pool —
+    // it falls back to the browser's own recogniser and voice, so a student
+    // with nothing configured (or nothing left) still has a working assistant.
+    // Usability is probed, not assumed from the key's mere presence: see
+    // elevenUsable() above.
+    const eleven = await elevenUsable(elevenKey())
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
     return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven }))
   }
@@ -900,7 +979,8 @@ const handleRequest = async (req, res) => {
       return res.end('no text')
     }
     try {
-      const upstream = await fetch(
+      const fetchOnce = () =>
+        fetch(
         `https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID}/stream` +
           // 22kHz mono is half the bytes of 44kHz and indistinguishable through
           // a laptop speaker; optimize_streaming_latency=3 trades a little
@@ -921,10 +1001,23 @@ const handleRequest = async (req, res) => {
             },
           }),
         },
-      )
+        )
+      let upstream
+      try {
+        upstream = await fetchOnce()
+      } catch {
+        // ElevenLabs connections from this machine time out intermittently
+        // (roughly one attempt in three); one retry turns most of those into
+        // a spoken answer instead of a silent failure.
+        upstream = await fetchOnce()
+      }
       if (!upstream.ok) {
+        const errText = await upstream.text()
+        if (upstream.status === 401 || upstream.status === 403 || errText.includes('quota_exceeded')) {
+          noteElevenDead(key)
+        }
         res.writeHead(upstream.status, cors)
-        return res.end(await upstream.text())
+        return res.end(errText)
       }
 
       // Pipe it through rather than buffering. Waiting for the whole file here
@@ -1007,8 +1100,12 @@ const handleRequest = async (req, res) => {
         body: form,
       })
       if (!upstream.ok) {
+        const errText = await upstream.text()
+        if (upstream.status === 401 || upstream.status === 403 || errText.includes('quota_exceeded')) {
+          noteElevenDead(key)
+        }
         res.writeHead(upstream.status, cors)
-        return res.end(await upstream.text())
+        return res.end(errText)
       }
       const data = await upstream.json()
       res.writeHead(200, { ...cors, 'content-type': 'application/json' })
@@ -1084,9 +1181,18 @@ if (!LOOPBACK) {
   )
 }
 console.log(
-  `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
+  `[jarvis] speech ${(await elevenUsable(elevenKey())) ? 'via ElevenLabs' : 'using browser fallback voice (ElevenLabs unavailable: no key, invalid key, or quota exhausted)'}`,
 )
-console.log(`[jarvis] model ${MODEL} · effort ${EFFORT}`)
+if (ACTIVE_BACKEND === 'opencode') {
+  console.log(
+    `[jarvis] backend opencode (${OPENCODE_BIN ?? 'not found'}) · model ${process.env.JARVIS_OPENCODE_MODEL?.trim() || DEFAULT_OPENCODE_MODEL}`,
+  )
+} else if (ACTIVE_BACKEND === 'groq' || ACTIVE_BACKEND === 'gemini') {
+  const llmModel = process.env.JARVIS_LLM_MODEL?.trim() || PROVIDERS[ACTIVE_BACKEND].defaultModel
+  console.log(`[jarvis] backend ${ACTIVE_BACKEND} · model ${llmModel}`)
+} else {
+  console.log(`[jarvis] model ${MODEL} · effort ${EFFORT}`)
+}
 console.log(
   `[jarvis] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
     (ACCOUNT_CONNECTORS ? ' · account connectors ON' : ' · account connectors off'),
@@ -1131,9 +1237,13 @@ wss.on('connection', (socket) => {
 
   // Answer the HUD straight away rather than making it wait for the agent's
   // first turn. Refined later by the real init message.
-  socket.send(
-    JSON.stringify({ type: 'ready', servers: Object.keys(MCP_SERVERS) }),
-  )
+  const initialServers =
+    ACTIVE_BACKEND === 'opencode'
+      ? ['opencode']
+      : ACTIVE_BACKEND === 'groq' || ACTIVE_BACKEND === 'gemini'
+        ? ['jarvis', ...(DISABLED.has('interface') ? [] : ['jarvis_ui'])]
+        : Object.keys(MCP_SERVERS)
+  socket.send(JSON.stringify({ type: 'ready', servers: initialServers }))
 
   /** Resolves the pending user message into the SDK's input generator. */
   let deliver = null
@@ -1289,7 +1399,58 @@ wss.on('connection', (socket) => {
     if (!failed) sendTurn({ type: 'tool', name })
   }
 
-  const session = query({
+  const onTurnEnd = () => {
+    cancelledAsk = null
+    finishTurn?.()
+    finishTurn = null
+    seenTools.clear()
+    heldTools.clear()
+  }
+
+  let session
+  if (ACTIVE_BACKEND === 'opencode') {
+    session = OPENCODE_BIN
+      ? createOpencodeSession({
+          opencodeBin: OPENCODE_BIN,
+          systemPrompt: PROMPT_CORE,
+          allowWrites: ALLOW_WRITES,
+          workspace: WORKSPACE,
+          sendTurn,
+          onTurnEnd,
+        })
+      : {
+          ask: async () => {
+            sendTurn({
+              type: 'error',
+              message: 'Le binaire OpenCode (opencode) est introuvable sur cette machine.',
+            })
+            onTurnEnd()
+          },
+          interrupt: () => {},
+          close: () => {},
+        }
+  } else if (ACTIVE_BACKEND === 'groq' || ACTIVE_BACKEND === 'gemini') {
+    const apiKey = ACTIVE_BACKEND === 'groq' ? GROQ_KEY : GEMINI_KEY
+    const llmModel =
+      process.env.JARVIS_LLM_MODEL?.trim() || PROVIDERS[ACTIVE_BACKEND].defaultModel
+    session = createLlmSession({
+      provider: ACTIVE_BACKEND,
+      apiKey,
+      model: llmModel,
+      systemPrompt: SYSTEM_PROMPT,
+      allowWrites: ALLOW_WRITES,
+      workspace: WORKSPACE,
+      roots: TOOL_ROOTS,
+      disableCamera: DISABLED.has('camera'),
+      disableInterface: DISABLED.has('interface'),
+      sendTurn,
+      emitBlade: (blade) => send({ type: 'blade', blade }),
+      emitUi: (op, args) => send({ type: 'ui', op, args }),
+      announceTool,
+      onTurnEnd,
+    })
+  } else {
+  session = query({
     prompt: userMessages(),
     options: {
       // Everything Claude Code has configured, plus the HUD as an in-process
@@ -1495,15 +1656,7 @@ wss.on('connection', (socket) => {
                 message: RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default,
               })
             }
-            cancelledAsk = null
-            // Whatever was waiting on this turn to finish can go now. This is
-            // the only place a turn is genuinely over.
-            finishTurn?.()
-            finishTurn = null
-            // One turn's tool ids are never referred to again, and these
-            // otherwise grow for as long as the socket is open.
-            seenTools.clear()
-            heldTools.clear()
+            onTurnEnd()
             break
 
           case 'system':
@@ -1526,12 +1679,13 @@ wss.on('connection', (socket) => {
       // again. Leaving the socket open would leave the client believing it has
       // a working bridge, and every later question would hang for ever waiting
       // on a pump that has already stopped. Close it so it reconnects.
-      closed = true
-      deliver?.(null)
-      session.close?.()
-      socket.close()
-    }
-  })()
+        closed = true
+        deliver?.(null)
+        session.close?.()
+        socket.close()
+      }
+    })()
+  }
 
   socket.on('message', (raw) => {
     let msg
@@ -1557,14 +1711,22 @@ wss.on('connection', (socket) => {
        */
       const text = msg.text
       const id = typeof msg.id === 'string' ? msg.id : null
+      console.log(
+        `[jarvis ${new Date().toTimeString().slice(0, 8)}] ask reçu (${text.length} chars): "${text.slice(0, 80)}"`,
+      )
       void settling.then(() => {
+        if (closed) return
         answering = id
-        if (deliver) {
-          const resolve = deliver
-          deliver = null
-          resolve(text)
+        if (ACTIVE_BACKEND === 'claude') {
+          if (deliver) {
+            const resolve = deliver
+            deliver = null
+            resolve(text)
+          } else {
+            inbox.push(text)
+          }
         } else {
-          inbox.push(text)
+          void session.ask(text)
         }
       })
     }
@@ -1579,6 +1741,9 @@ wss.on('connection', (socket) => {
     }
 
     if (msg.type === 'interrupt') {
+      console.log(
+        `[jarvis ${new Date().toTimeString().slice(0, 8)}] interrupt reçu (en cours: ${answering ?? 'aucun'})`,
+      )
       // Marks the turn in flight as cancelled on purpose, so the failed result
       // it is about to produce is not reported as a fault.
       cancelledAsk = answering

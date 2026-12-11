@@ -115,6 +115,15 @@ export const TTS_ENGINE: 'kokoro' | 'system' = choice(
 )
 
 /**
+ * Language for the browser's own SpeechRecognition (the fallback engine used
+ * when ElevenLabs is unavailable). This fork runs in French by default —
+ * French persona, French fillers — so the fallback must transcribe French;
+ * the upstream 'en-GB' turned every French command into English-flavoured
+ * noise. Override with VITE_STT_LANG (e.g. 'en-GB') to change it.
+ */
+export const STT_LANG = str(import.meta.env.VITE_STT_LANG) ?? 'fr-FR'
+
+/**
  * Which Kokoro voice. All four are British male:
  *   bm_george — measured RP baritone, closest to the character
  *   bm_fable  — warmer

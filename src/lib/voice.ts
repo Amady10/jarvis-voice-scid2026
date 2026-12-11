@@ -1,4 +1,4 @@
-import { BRIDGE_HTTP_URL } from '../config'
+import { BRIDGE_HTTP_URL, STT_LANG } from '../config'
 import { getMic } from './audio'
 import { speakingNow, speakingSince } from './tts'
 import { startVad, type Vad } from './vad'
@@ -78,7 +78,7 @@ const WAKE_DEBOUNCE = 1500
  * indication why. Better a rare false wake than a name that does not answer.
  */
 const WAKE =
-  /\b(?:hey|hi|ok|okay|yo)?\s*(?:jarvis|jarvys|jervis|jarvis's|travis|jarviss|java's|jarv)\b(?!'s)/i
+  /\b(?:hey|hi|ok|okay|yo|dis|salut|bonjour)?\s*(?:jarvis|jarvys|jervis|jarvice|gervais|jarvis's|travis|jarviss|java's|jarv)\b(?!'s)/i
 
 /** Everything after the wake phrase, which is usually the actual command. */
 function afterWake(text: string): string {
@@ -123,7 +123,7 @@ function afterWake(text: string): string {
  * last word of a real request.
  */
 const CONTINUES =
-  /\b(and|or|but|so|because|since|if|when|while|that|which|who|whose|to|of|in|on|at|by|for|with|from|about|into|onto|over|under|between|through|the|a|an|my|your|his|her|its|our|their|is|are|was|were|be|been|do|does|did|have|has|had|can|could|would|should|will|shall|might|must|like|than|then|as|very|really|just|some|any|all|both|either|neither)$/i
+  /\b(and|or|but|so|because|since|if|when|while|that|which|who|whose|to|of|in|on|at|by|for|with|from|about|into|onto|over|under|between|through|the|a|an|my|your|his|her|its|our|their|is|are|was|were|be|been|do|does|did|have|has|had|can|could|would|should|will|shall|might|must|like|than|then|as|very|really|just|some|any|all|both|either|neither|et|ou|mais|parce|que|qui|quoi|dont|où|si|quand|pendant|avant|après|avec|sans|pour|dans|sur|chez|de|des|du|le|la|les|un|une|mon|ton|son|ma|ta|sa|mes|tes|ses|nos|vos|ce|cet|cette|ces|il|elle|je|tu|on|nous|vous|ils|elles|suis|es|est|sommes|êtes|sont|ai|as|a|avons|avez|ont|aussi|très|plus|moins|bien)$/i
 
 /** Trailing punctuation a transcriber emits mid-thought. */
 const TRAILS = /[,;:–—-]$/
@@ -422,6 +422,8 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
    */
   const pendingAudio: Blob[] = []
   let draining = false
+  /** One loud warning per session is enough; per segment would be spam, and silence was the original bug. */
+  let sttWarned = false
 
   /**
    * Transcripts become turns here rather than one-per-segment.
@@ -459,6 +461,19 @@ async function startElevenVoice(h: VoiceHandlers): Promise<Voice> {
       if (!res.ok) {
         diag.restarts++
         diag.lastError = `stt ${res.status}`
+        // A dead ElevenLabs plan (quota épuisé, clé invalide) makes every
+        // segment fail here. Dropping them silently is how the assistant
+        // ends up deaf with no sign of why — say it once, plainly. The cure
+        // is outside this engine: /health now probes the quota at boot and
+        // picks the browser recogniser instead, so this fires only when the
+        // plan dies mid-session. Restarting JARVIS then lands on the
+        // fallback automatically.
+        if (!sttWarned) {
+          sttWarned = true
+          h.onError(
+            `ElevenLabs refuse la transcription (erreur ${res.status} — quota épuisé ou clé invalide). Redémarre JARVIS pour repasser en reconnaissance vocale du navigateur, ou recharge ton compte ElevenLabs.`,
+          )
+        }
         drop(`transcription failed (${res.status})`)
         return
       }
@@ -760,7 +775,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     rec = new Ctor()
     rec.continuous = true
     rec.interimResults = true
-    rec.lang = 'en-GB'
+    rec.lang = STT_LANG
     rec.onstart = () => {
       running = true
       diag.running = true

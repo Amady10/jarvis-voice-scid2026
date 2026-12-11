@@ -332,27 +332,13 @@ const noCameraSchema = {
     .describe('What is being opened. See the tool description.'),
 }
 
-export function displayServer(emit, emitBlade, { camera = true } = {}) {
-  return createSdkMcpServer({
-    name: 'jarvis',
-    version: '1.0.0',
-    instructions:
-      'The JARVIS heads-up display. Use `display` to put content on screen ' +
-      'alongside what you say.',
-    // Never defer this behind tool search — if the model has to go looking for
-    // it, it won't occur to it to show anything.
-    alwaysLoad: true,
-    tools: [
-      tool('display', DESCRIPTION, schema, async (args) => {
-        // Refuse rather than warn. Emitting anyway put a blank card on screen
-        // and told the model nothing, so it had no reason to try again; handed
-        // back as an error it gets one more go with actual content in it.
-        //
-        // The media test counts video and iframe as well as img, because a
-        // panel whose whole point is a playable result carries no text at all —
-        // rejecting it would refuse the one thing this tool was just taught to
-        // do. <source> counts too: a <video> is often written with its src on
-        // the child element rather than the parent.
+export function displayToolDefs(emitBlade, { camera = true } = {}) {
+  return [
+    {
+      name: 'display',
+      description: DESCRIPTION,
+      schema,
+      handler: async (args) => {
         const text = String(args.html ?? '').replace(/<[^>]*>/g, '').trim()
         if (!text && !/<(img|video|iframe|source)\b/i.test(args.html ?? '')) {
           console.warn('[jarvis] display called with an empty body:', args.title)
@@ -369,18 +355,6 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
             ],
           }
         }
-        /**
-         * Composed markup opens as a blade, not as a card.
-         *
-         * There is one surface now. A second place for things to appear meant
-         * the user had two places to look and the model had a decision to make
-         * every time it wanted to show something — and it made that decision
-         * on grounds it could not possibly know, since only the person looking
-         * at the screen knows whether they are glancing or reading.
-         *
-         * The tool keeps its name and its design system because the model is
-         * fluent in both; only where the result lands has changed.
-         */
         emitBlade({
           id: `p${Date.now().toString(36)}-${(seq++).toString(36)}`,
           title: String(args.title ?? '').trim() || 'DISPLAY',
@@ -390,20 +364,17 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
           hold: args.hold ?? 'turn',
         })
         return { content: [{ type: 'text', text: 'On screen.' }] }
-      }),
-
-      tool(
-        'blade',
-        camera ? BLADE_DESCRIPTION : NO_CAMERA_DESCRIPTION,
-        camera ? bladeSchema : noCameraSchema,
-        async (args) => {
+      },
+    },
+    {
+      name: 'blade',
+      description: camera ? BLADE_DESCRIPTION : NO_CAMERA_DESCRIPTION,
+      schema: camera ? bladeSchema : noCameraSchema,
+      handler: async (args) => {
         const kind = args.kind
         const url = String(args.url ?? '').trim()
         const images = Array.isArray(args.images) ? args.images.filter(Boolean) : []
 
-        // Refused rather than emitted, for the same reason the display tool
-        // refuses an empty body: a blade that opens onto nothing looks like the
-        // interface failing, and the model gets no signal to try again.
         if (kind === 'gallery' && !images.length) {
           return refuse('Not opened: a gallery needs at least one image URL in `images`.')
         }
@@ -422,26 +393,38 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
           images: images.length ? images.slice(0, 8) : undefined,
           html: args.html || undefined,
           mode: args.mode ?? 'reader',
-          // A reading column for anything meant to be read, a broad frame for
-          // anything meant to be looked at. Getting this wrong is the difference
-          // between an article you can follow and one in a letterbox.
           size: args.size ?? (kind === 'article' ? 'tall' : 'wide'),
           hold: args.hold ?? 'turn',
         }
         emitBlade(blade)
         return { content: [{ type: 'text', text: `Open on the blades as "${blade.title}".` }] }
-      }),
+      },
+    },
+    {
+      name: 'probe_url',
+      description: PROBE_DESCRIPTION,
+      schema: { url: z.string().describe('The absolute URL to inspect.') },
+      handler: async (args) => {
+        const report = await probeUrl(String(args.url ?? ''))
+        return { content: [{ type: 'text', text: JSON.stringify(report, null, 1) }] }
+      },
+    },
+  ]
+}
 
-      tool(
-        'probe_url',
-        PROBE_DESCRIPTION,
-        { url: z.string().describe('The absolute URL to inspect.') },
-        async (args) => {
-          const report = await probeUrl(String(args.url ?? ''))
-          return { content: [{ type: 'text', text: JSON.stringify(report, null, 1) }] }
-        },
-      ),
-    ],
+export function displayServer(emit, emitBlade, opts = {}) {
+  return createSdkMcpServer({
+    name: 'jarvis',
+    version: '1.0.0',
+    instructions:
+      'The JARVIS heads-up display. Use `display` to put content on screen ' +
+      'alongside what you say.',
+    // Never defer this behind tool search — if the model has to go looking for
+    // it, it won't occur to it to show anything.
+    alwaysLoad: true,
+    tools: displayToolDefs(emitBlade, opts).map((t) =>
+      tool(t.name, t.description, t.schema, t.handler),
+    ),
   })
 }
 

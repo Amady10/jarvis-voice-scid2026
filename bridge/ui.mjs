@@ -331,30 +331,19 @@ let seq = 0
 
 const GOLDEN_ANGLE = 137.507764
 
-/**
- * @param {(op: string, args: object) => void} emit - pushes one ui message
- */
-export function uiServer(emit) {
-  return createSdkMcpServer({
-    name: 'jarvis_ui',
-    version: '1.0.0',
-    instructions:
-      'JARVIS\'s control of his own interface — colour, reactor, orbiting ' +
-      'images, chrome, effects. Change it when the change carries meaning, ' +
-      'and put it back afterwards with ui_reset.',
-    // Same reasoning as the display server: behind tool search it would never
-    // occur to the model that the interface is something it can touch.
-    alwaysLoad: true,
-    tools: [
-      tool('ui_theme', THEME_DESCRIPTION, themeSchema, async (args) => {
+export function uiToolDefs(emit) {
+  return [
+    {
+      name: 'ui_theme',
+      description: THEME_DESCRIPTION,
+      schema: themeSchema,
+      handler: async (args) => {
         const patch = {}
         put(patch, 'accent', toColour(args.accent))
         put(patch, 'background', toColour(args.background))
 
         const palette = {}
         for (const [phase, value] of Object.entries(args.phase_colors ?? {})) {
-          // A phase colour has no "unset" in the contract — it is a string or
-          // it is absent — so a null here is dropped rather than written.
           const c = toColour(value)
           if (PHASES.includes(phase) && typeof c === 'string') palette[phase] = c
         }
@@ -363,9 +352,13 @@ export function uiServer(emit) {
         if (!has(patch)) return ok('No change — no colours were given.')
         emit('patch', patch)
         return ok('Interface retinted.')
-      }),
-
-      tool('ui_reactor', REACTOR_DESCRIPTION, reactorSchema, async (args) => {
+      },
+    },
+    {
+      name: 'ui_reactor',
+      description: REACTOR_DESCRIPTION,
+      schema: reactorSchema,
+      handler: async (args) => {
         const reactor = {}
         put(reactor, 'color', toColour(args.color))
         put(reactor, 'scale', clamp(args.scale, 0.2, 3))
@@ -377,9 +370,13 @@ export function uiServer(emit) {
         if (!has(reactor)) return ok('No change — no reactor properties were given.')
         emit('patch', { reactor })
         return ok('Reactor adjusted.')
-      }),
-
-      tool('ui_orbit', ORBIT_DESCRIPTION, orbitSchema, async (args) => {
+      },
+    },
+    {
+      name: 'ui_orbit',
+      description: ORBIT_DESCRIPTION,
+      schema: orbitSchema,
+      handler: async (args) => {
         const action = args.action ?? 'add'
 
         if (action === 'clear') {
@@ -389,8 +386,6 @@ export function uiServer(emit) {
 
         if (action === 'remove') {
           const id = String(args.id ?? '').trim()
-          // Handed back rather than guessed at: removing "probably the last
-          // one" is how an image the user was still looking at disappears.
           if (!id) {
             return refuse(
               'Not removed: remove needs the id the object was added with. ' +
@@ -408,9 +403,6 @@ export function uiServer(emit) {
               'path or a file:/// URL to an image you generated or captured.',
           )
         }
-        // Refused rather than emitted, because the page's CSP drops it silently
-        // — the model would believe the image is up and describe something the
-        // user cannot see. The one exception is the bridge's own /file endpoint.
         if (/^https?:\/\//i.test(src) && !/^http:\/\/localhost:8787\//i.test(src)) {
           return refuse(
             'Not added: remote images are blocked by the page. Orbit a file on ' +
@@ -420,9 +412,6 @@ export function uiServer(emit) {
         }
 
         const n = seq++
-        // Wrapped rather than clamped: 400 degrees is a perfectly sensible
-        // thing to mean, and clamping it into a range would silently stack two
-        // objects at the same point on the ring.
         const angle = clamp(args.phase, -1e6, 1e6)
         const object = {
           id: String(args.id ?? '').trim() || `o${Date.now().toString(36)}-${n.toString(36)}`,
@@ -436,14 +425,16 @@ export function uiServer(emit) {
         }
         emit('orbit', { action: 'add', ...object })
         return ok(`In orbit as "${object.id}".`)
-      }),
-
-      tool('ui_chrome', CHROME_DESCRIPTION, chromeSchema, async (args) => {
+      },
+    },
+    {
+      name: 'ui_chrome',
+      description: CHROME_DESCRIPTION,
+      schema: chromeSchema,
+      handler: async (args) => {
         const chrome = {}
         put(chrome, 'systems', toBool(args.systems))
         put(chrome, 'transcript', toBool(args.transcript))
-        // Snake case at the tool boundary, camel case in the store — the model
-        // writes the former far more reliably and the store cannot change.
         put(chrome, 'toolBadge', toBool(args.tool_badge))
         put(chrome, 'suggestions', toBool(args.suggestions))
         put(chrome, 'brand', toBool(args.brand))
@@ -451,44 +442,66 @@ export function uiServer(emit) {
         if (!has(chrome)) return ok('No change — nothing was named.')
         emit('patch', { chrome })
         return ok('Chrome updated.')
-      }),
-
-      tool(
-        'ui_effect',
-        EFFECT_DESCRIPTION,
-        {
-          kind: z
-            .enum(['glitch', 'pulse', 'scan', 'shake', 'flash'])
-            .catch('pulse')
-            .describe('Which effect to fire.'),
-        },
-        async (args) => {
-          emit('effect', { kind: args.kind ?? 'pulse' })
-          return ok('Fired.')
-        },
-      ),
-
-      tool(
-        'ui_screen',
-        SCREEN_DESCRIPTION,
-        {
-          what: z
-            .enum(['all', 'panels', 'transcript'])
-            .default('all')
-            .catch('all')
-            .describe('What to clear.'),
-        },
-        async (args) => {
-          const what = args.what ?? 'all'
-          emit('screen', { what })
-          return ok('Cleared.')
-        },
-      ),
-
-      tool('ui_reset', RESET_DESCRIPTION, {}, async () => {
+      },
+    },
+    {
+      name: 'ui_effect',
+      description: EFFECT_DESCRIPTION,
+      schema: {
+        kind: z
+          .enum(['glitch', 'pulse', 'scan', 'shake', 'flash'])
+          .catch('pulse')
+          .describe('Which effect to fire.'),
+      },
+      handler: async (args) => {
+        emit('effect', { kind: args.kind ?? 'pulse' })
+        return ok('Fired.')
+      },
+    },
+    {
+      name: 'ui_screen',
+      description: SCREEN_DESCRIPTION,
+      schema: {
+        what: z
+          .enum(['all', 'panels', 'transcript'])
+          .default('all')
+          .catch('all')
+          .describe('What to clear.'),
+      },
+      handler: async (args) => {
+        const what = args.what ?? 'all'
+        emit('screen', { what })
+        return ok('Cleared.')
+      },
+    },
+    {
+      name: 'ui_reset',
+      description: RESET_DESCRIPTION,
+      schema: {},
+      handler: async () => {
         emit('reset', {})
         return ok('Interface restored.')
-      }),
-    ],
+      },
+    },
+  ]
+}
+
+/**
+ * @param {(op: string, args: object) => void} emit - pushes one ui message
+ */
+export function uiServer(emit) {
+  return createSdkMcpServer({
+    name: 'jarvis_ui',
+    version: '1.0.0',
+    instructions:
+      'JARVIS\'s control of his own interface — colour, reactor, orbiting ' +
+      'images, chrome, effects. Change it when the change carries meaning, ' +
+      'and put it back afterwards with ui_reset.',
+    // Same reasoning as the display server: behind tool search it would never
+    // occur to the model that the interface is something it can touch.
+    alwaysLoad: true,
+    tools: uiToolDefs(emit).map((t) =>
+      tool(t.name, t.description, t.schema, t.handler),
+    ),
   })
 }

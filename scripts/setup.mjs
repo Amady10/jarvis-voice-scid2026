@@ -11,6 +11,12 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+try {
+  process.loadEnvFile?.(join(import.meta.dirname, '..', '.env.local'));
+} catch {
+  // .env.local is optional
+}
+
 const tick = '  ok  ';
 const warn = ' note ';
 const info = '  ·   ';
